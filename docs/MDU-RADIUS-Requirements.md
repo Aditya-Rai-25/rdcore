@@ -16,13 +16,13 @@ This document specifies required behavior, not verified existing functionality. 
 
 - **MDU-RAD-01:** Expose an authenticated management API for MDU to create or ensure an occupancy-associated private PPSK and existing apartment VLAN mapping. Confirm success only after credential mapping is persistently applied and usable for authentication.
 - **MDU-RAD-02:** Accept stable occupancy/generation correlation and support idempotent retries; uncertain responses must be reconcilable without generating a second PPSK. New occupancy gets a new PPSK on first activation.
-- **MDU-RAD-03:** Do not provision private PPSK merely on registration or pending payment. MDU authorizes first activation and supplies the required existing apartment VLAN context.
+- **MDU-RAD-03:** Do not provision private PPSK merely on registration or pending payment. MDU authorizes first activation and supplies the required existing apartment VLAN context. Private PPSK authentication shall become usable only when authorized by MDU for the current occupancy and local network entitlement. Credential provisioning must not bypass gateway internet access restrictions.
 
 ### Authentication and lifecycle
 
 - **MDU-RAD-04:** Support AP RADIUS authentication and return authorized VLAN mapping for valid private PPSK. Do not manage commercial plan, bandwidth or internet deadline.
 - **MDU-RAD-05:** Retain PPSK during renewal, plan change, suspension and reactivation; retain after termination only while occupancy valid and LAN policy permits. Gateway controls internet forwarding independently.
-- **MDU-RAD-06:** Support authorized credential replacement with old-key revocation; on move-out revoke credential and support coordinated session disconnection. Reject stale occupancy/generation operations so old work cannot overwrite replacement occupancy.
+- **MDU-RAD-06:** Support authorized credential replacement with old-key revocation; on move-out revoke credential and support coordinated session disconnection. Reject stale occupancy/generation operations so old work cannot overwrite replacement occupancy. Support identification and termination of active client sessions associated with the revoked occupancy. Ensure revoked credentials and cached authentication state cannot authorize reconnection. Provide confirmation of successful cleanup to MDU.
 - **MDU-RAD-07:** Expose truthful provisioning/revocation results and safe references for reconciliation. Do not log or publish plaintext PPSKs or expose credentials to unauthorized callers.
 
 ### Reliability and security
@@ -56,7 +56,7 @@ MDU drives authorization and lifecycle; OWPROV provides infrastructure; AP authe
 | AC-RAD-02 | Retry after lost response/restart returns same intended credential, no duplicate PPSK (P10, P14). |
 | AC-RAD-03 | RADIUS unavailable or unconfirmed leaves activation pending; no false success (P09). |
 | AC-RAD-04 | Renewal and suspension retain PPSK; local LAN remains authorized while gateway blocks internet (P12). |
-| AC-RAD-05 | Move-out revokes old credential; delayed old-occupancy operation cannot alter replacement (P13). |
+| AC-RAD-05 | Move-out revokes old credential; delayed old-occupancy operation cannot alter replacement (P13). Existing client sessions are disconnected or isolated, and devices cannot reconnect using revoked credentials. |
 | AC-RAD-06 | Unauthorized management request denied; plaintext credentials absent from logs/events. |
 
 ## 7. Contract finalization / open items
