@@ -22,7 +22,7 @@ This document specifies required behavior, not verified existing functionality. 
 
 - **MDU-RAD-04:** Support AP RADIUS authentication and return authorized VLAN mapping for valid private PPSK. Do not manage commercial plan, bandwidth or internet deadline.
 - **MDU-RAD-05:** Retain PPSK during renewal, plan change, suspension and reactivation; retain after termination only while occupancy valid and LAN policy permits. Gateway controls internet forwarding independently.
-- **MDU-RAD-06:** Support authorized credential replacement and revocation using occupancyId/accessGeneration. On authorization invalidation, persist the new revocation fence atomically with credential revocation, terminate or isolate associated active sessions and prevent cached authentication state from reconnecting. Delayed enablement for the revoked generation must be rejected, and old-occupancy operations must not modify replacement credentials. Distinguish acceptance of a revocation request from confirmed credential/session enforcement and report cleanup confirmation to MDU.
+- **MDU-RAD-06:** Support authorized credential replacement and revocation using occupancyId/accessGeneration. On invalidation, atomically persist the new fence and credential revocation, then coordinate targeted disconnection or independently verified secure isolation of associated sessions on every relevant AP, plus invalidation of PPSK, authentication and roaming authorization caches so revoked state cannot reconnect or roam. Credential database revocation, request acceptance or controller unreachability alone is not enforcement confirmation. Durably track per-AP incomplete enforcement, reconcile it before affected private access after AP restart/reconnect, account for topology changes through OWPROV and reject delayed/stale operations against replacement credentials. Report confirmed enforcement or verified isolation separately from request acceptance.
 - **MDU-RAD-07:** Support explicit, authenticated and idempotent enablement of a previously prepared credential by MDU. Confirm preparation and enablement independently and expose truthful status/reconciliation for uncertain preparation, enablement, revocation and replacement outcomes. Never generate a second PPSK to recover an uncertain response, and do not return/expose a prepared but unauthorized plaintext PPSK to subscribers or unauthorized callers. Do not log or publish plaintext PPSKs.
 
 ### Reliability and security
@@ -35,8 +35,8 @@ This document specifies required behavior, not verified existing functionality. 
 | Interface | Requirement |
 | --- | --- |
 | MDU → RADIUS | Direct authenticated management API: prepare-disabled, preparation status, enable, enablement status, revoke and replace; every occupancy-specific mutation carries occupancyId/accessGeneration; exact paths/schema TBD. |
-| AP ↔ RADIUS | Existing/required RADIUS authentication and VLAN assignment behavior; validate AP integration. |
-| RADIUS → MDU | Confirm persistent application or failure; no Kafka provisioning requirement. |
+| AP ↔ RADIUS | Existing/required authentication/VLAN behavior plus revocation disconnect/cache/roaming enforcement and confirmation; exact supported mechanism requires validation. |
+| RADIUS → MDU | Confirm credential mutation separately from per-AP session/cache enforcement or verified isolation; report durable pending/failure state; no Kafka provisioning requirement. |
 
 The PPSK generation owner, secret representation and secure retrieval contract must be finalized in the credential-management workflow; this document does not introduce a specific generation algorithm.
 
@@ -46,7 +46,7 @@ RADIUS owns persisted authentication credential, inactive/active authentication 
 
 ## 5. Dependencies and implementation boundaries
 
-MDU drives authorization and lifecycle; OWPROV provides infrastructure; AP authenticates through RADIUS; gateway enforces access. Detailed rotation and move-out execution remain separate workflows.
+MDU drives authorization/lifecycle; OWPROV provides authoritative AP topology/infrastructure; AP authenticates through RADIUS; gateway enforces access. Verify targeted RADIUS Disconnect-Request or equivalent, PPSK/authentication/roaming cache invalidation, AP-side confirmation, restart/reconnect reconciliation and prevention of private VLAN access while enforcement is incomplete against OpenWiFi AP source/runtime. Exact mechanism and control-plane responsibility remain implementation-design decisions and are not asserted as existing.
 
 ## 6. Acceptance criteria
 
@@ -61,7 +61,9 @@ MDU drives authorization and lifecycle; OWPROV provides infrastructure; AP authe
 | AC-RAD-07 | A default/shared PPSK fallback cannot grant a disabled or unauthorized client access to a private apartment VLAN. |
 | AC-RAD-08 | Stale enablement after persisted downstream revocation fencing is rejected; fences survive restart and old-occupancy operations cannot modify replacement credentials. |
 | AC-RAD-09 | Successful gateway application followed by enablement failure remains independently observable and does not report the credential active. |
+| AC-RAD-10 | Move-out disconnects or securely isolates a connected client and prevents cached reconnect/roam on every relevant AP; credential deletion alone cannot complete network cleanup. |
+| AC-RAD-11 | An offline AP or changed topology remains durably pending until post-reconnect/restart enforcement or independently verified isolation; stale work cannot affect replacement credentials and unrelated residents remain unaffected. |
 
 ## 7. Contract finalization / open items
 
-The existing PPSK lookup already filters candidates with `permanent_users.active = 1`, so inactive preparation can reuse that field. Confirm whether existing management APIs can atomically create inactive users, idempotently enable them, persist occupancyId/accessGeneration fences and reconcile each operation; extend only where these capabilities are absent. Finalize credential generation, secure retrieval/disclosure, revoke/disconnect and fencing contracts, including prevention of private-VLAN access through any default PPSK fallback.
+The existing PPSK lookup already filters candidates with `permanent_users.active = 1`, so inactive preparation can reuse that field. Confirm whether existing management APIs can atomically create inactive users, idempotently enable them, persist occupancyId/accessGeneration fences and reconcile each operation; extend only where absent. Verify OpenWiFi AP support for targeted Disconnect-Request or equivalent, PPSK/authentication/roaming cache invalidation, per-AP enforcement confirmation, restart/reconnect reconciliation and secure isolation. Finalize credential generation, secure retrieval/disclosure, revocation/control-plane ownership and fencing contracts, including prevention of private-VLAN access through any default PPSK fallback.
