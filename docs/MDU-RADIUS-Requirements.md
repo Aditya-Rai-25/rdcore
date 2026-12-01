@@ -1,7 +1,7 @@
 # Mango Cloud MDU — RADIUS Requirements Specification
 
 **Version:** 0.1  |  **Status:** For engineering review  
-**Target repository:** **TBD — repository destination not confirmed**  
+**Target repository:** `routerarchitects/rdcore`
 **Design baseline:** Mango Cloud MDU – Subscriber Lifecycle and Network Activation Design Specification v0.2 (27 November 2026)
 
 ## 1. Purpose and scope
@@ -14,27 +14,27 @@ This document specifies required behavior, not verified existing functionality. 
 
 ### Credential provisioning
 
-- **MDU-RAD-01:** Expose an authenticated management API for MDU to create or ensure an occupancy-associated private PPSK and existing apartment VLAN mapping. Confirm success only after credential mapping is persistently applied and usable for authentication.
-- **MDU-RAD-02:** Accept stable occupancy/generation correlation and support idempotent retries; uncertain responses must be reconcilable without generating a second PPSK. New occupancy gets a new PPSK on first activation.
-- **MDU-RAD-03:** Do not provision private PPSK merely on registration or pending payment. MDU authorizes first activation and supplies the required existing apartment VLAN context. Private PPSK authentication shall become usable only when authorized by MDU for the current occupancy and local network entitlement. Credential provisioning must not bypass gateway internet access restrictions.
+- **MDU-RAD-01:** Expose an authenticated management API that can idempotently prepare and persist an occupancy-associated private PPSK and existing apartment VLAN mapping in a disabled state, then independently confirm preparation without making it usable for authentication. Reuse the existing `permanent_users.active` mechanism where sufficient; do not introduce a redundant credential-status field. Validate existing management API capabilities and extend only where required.
+- **MDU-RAD-02:** Require the MDU-owned immutable occupancyId and accessGeneration for credential preparation, enablement, replacement and revocation. Persist the latest authorization fence and credential state across restart, atomically reject stale/revoked/replaced-occupancy operations with each credential mutation, and make duplicate requests idempotent. Uncertain responses must be reconcilable against the same prepared PPSK; new occupancy receives one new PPSK only on its first authorized preparation.
+- **MDU-RAD-03:** Do not prepare a private PPSK merely on registration or pending payment. MDU authorizes initial preparation and supplies existing apartment VLAN context; the credential remains inactive until a separate authenticated MDU enablement request after gateway policy application. Disabled credentials must not authenticate or return a private apartment VLAN, and default/shared PPSK fallback must never grant unauthorized access to that private VLAN. Gateway forwarding restrictions do not substitute for Layer 2 credential isolation.
 
 ### Authentication and lifecycle
 
 - **MDU-RAD-04:** Support AP RADIUS authentication and return authorized VLAN mapping for valid private PPSK. Do not manage commercial plan, bandwidth or internet deadline.
 - **MDU-RAD-05:** Retain PPSK during renewal, plan change, suspension and reactivation; retain after termination only while occupancy valid and LAN policy permits. Gateway controls internet forwarding independently.
-- **MDU-RAD-06:** Support authorized credential replacement with old-key revocation; on move-out revoke credential and support coordinated session disconnection. Reject stale occupancy/generation operations so old work cannot overwrite replacement occupancy. Support identification and termination of active client sessions associated with the revoked occupancy. Ensure revoked credentials and cached authentication state cannot authorize reconnection. Provide confirmation of successful cleanup to MDU.
-- **MDU-RAD-07:** Expose truthful provisioning/revocation results and safe references for reconciliation. Do not log or publish plaintext PPSKs or expose credentials to unauthorized callers.
+- **MDU-RAD-06:** Support authorized credential replacement and revocation using occupancyId/accessGeneration. On authorization invalidation, persist the new revocation fence atomically with credential revocation, terminate or isolate associated active sessions and prevent cached authentication state from reconnecting. Delayed enablement for the revoked generation must be rejected, and old-occupancy operations must not modify replacement credentials. Distinguish acceptance of a revocation request from confirmed credential/session enforcement and report cleanup confirmation to MDU.
+- **MDU-RAD-07:** Support explicit, authenticated and idempotent enablement of a previously prepared credential by MDU. Confirm preparation and enablement independently and expose truthful status/reconciliation for uncertain preparation, enablement, revocation and replacement outcomes. Never generate a second PPSK to recover an uncertain response, and do not return/expose a prepared but unauthorized plaintext PPSK to subscribers or unauthorized callers. Do not log or publish plaintext PPSKs.
 
 ### Reliability and security
 
 - **MDU-RAD-08:** Require scoped service authentication and secure transport for management API. Protect credentials in persistence and restrict retrieval to authorized operations.
-- **MDU-RAD-09:** Preserve idempotent state across restart; reject conflicting stale requests and report temporary/permanent failures to MDU. Avoid direct dependency on Billing or Lago.
+- **MDU-RAD-09:** Preserve idempotency keys, occupancyId/accessGeneration fences, inactive/active credential state and revocation state across restart. Enforce fencing atomically at the point of credential modification, reject conflicting stale requests and report temporary/permanent failures to MDU. Do not rely solely on an upstream MDU pre-check and avoid direct dependency on Billing or Lago.
 
 ## 3. Interfaces and communication
 
 | Interface | Requirement |
 | --- | --- |
-| MDU → RADIUS | Direct management API: create/ensure, status/reconcile, revoke and replace credential; exact paths and schema TBD. |
+| MDU → RADIUS | Direct authenticated management API: prepare-disabled, preparation status, enable, enablement status, revoke and replace; every occupancy-specific mutation carries occupancyId/accessGeneration; exact paths/schema TBD. |
 | AP ↔ RADIUS | Existing/required RADIUS authentication and VLAN assignment behavior; validate AP integration. |
 | RADIUS → MDU | Confirm persistent application or failure; no Kafka provisioning requirement. |
 
@@ -42,7 +42,7 @@ The PPSK generation owner, secret representation and secure retrieval contract m
 
 ## 4. Data ownership and persistence
 
-RADIUS owns persisted authentication credential and VLAN mapping. MDU owns occupancy association, entitlement and workflow with safe PPSK reference. Do not duplicate commercial state.
+RADIUS owns persisted authentication credential, inactive/active authentication state, VLAN mapping and enforced occupancy authorization fence. MDU owns occupancyId/accessGeneration and activation orchestration with a safe PPSK reference; Billing owns authoritative commercial entitlement/resourceVersion. Do not duplicate commercial state.
 
 ## 5. Dependencies and implementation boundaries
 
@@ -52,13 +52,16 @@ MDU drives authorization and lifecycle; OWPROV provides infrastructure; AP authe
 
 | ID | Scenario and expected result |
 | --- | --- |
-| AC-RAD-01 | Initial paid activation creates/ensures one occupancy PPSK and correct VLAN (P08). |
-| AC-RAD-02 | Retry after lost response/restart returns same intended credential, no duplicate PPSK (P10, P14). |
-| AC-RAD-03 | RADIUS unavailable or unconfirmed leaves activation pending; no false success (P09). |
+| AC-RAD-01 | Initial activation prepares exactly one inactive occupancy PPSK/VLAN mapping; it cannot authenticate or obtain the private VLAN before explicit enablement (P08). |
+| AC-RAD-02 | Duplicate preparation/enablement or retry after lost response/restart operates on the same credential with independent confirmations and no duplicate PPSK (P10, P14). |
+| AC-RAD-03 | RADIUS unavailable or unconfirmed preparation/enablement leaves activation pending; gateway deployment failure leaves the prepared credential disabled (P09). |
 | AC-RAD-04 | Renewal and suspension retain PPSK; local LAN remains authorized while gateway blocks internet (P12). |
 | AC-RAD-05 | Move-out revokes old credential; delayed old-occupancy operation cannot alter replacement (P13). Existing client sessions are disconnected or isolated, and devices cannot reconnect using revoked credentials. |
 | AC-RAD-06 | Unauthorized management request denied; plaintext credentials absent from logs/events. |
+| AC-RAD-07 | A default/shared PPSK fallback cannot grant a disabled or unauthorized client access to a private apartment VLAN. |
+| AC-RAD-08 | Stale enablement after persisted downstream revocation fencing is rejected; fences survive restart and old-occupancy operations cannot modify replacement credentials. |
+| AC-RAD-09 | Successful gateway application followed by enablement failure remains independently observable and does not report the credential active. |
 
 ## 7. Contract finalization / open items
 
-Confirm RADIUS repository, existing implementation/API and AP authentication/VLAN mechanism. Finalize credential generation, storage, secure retrieval, revoke/disconnect and occupancy fencing contracts.
+The existing PPSK lookup already filters candidates with `permanent_users.active = 1`, so inactive preparation can reuse that field. Confirm whether existing management APIs can atomically create inactive users, idempotently enable them, persist occupancyId/accessGeneration fences and reconcile each operation; extend only where these capabilities are absent. Finalize credential generation, secure retrieval/disclosure, revoke/disconnect and fencing contracts, including prevention of private-VLAN access through any default PPSK fallback.
