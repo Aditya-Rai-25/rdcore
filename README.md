@@ -17,6 +17,7 @@ cd rdcore
 git checkout cake4
 
 cd docker
+# Set a unique RADIUSDESK_DB_ROOT_PASSWORD and review the application-password limitation below.
 sudo ./local_build.sh
 ```
 
@@ -51,4 +52,24 @@ Only do this if you intentionally want a fresh DB.
 1. Stop containers: `cd docker && docker compose down`
 2. Delete the DB volume folder configured in `docker/.env` (`RADIUSDESK_VOLUME`)
 3. Run `cd docker && sudo ./local_build.sh` again
+
+Database preparation state is stored in `rd.schema_migrations`, not in the
+container filesystem. The one-shot `rdprepare` service holds a MariaDB advisory
+lock, verifies checksums and records `APPLYING`, `APPLIED` or `FAILED`. The main
+application is stopped during upgrades and starts only after preparation succeeds.
+
+`rd.sql` is imported only for a verified empty database because it contains
+destructive `DROP TABLE` statements. A populated database without a ledger is
+never modified automatically: back it up, inventory the actual schema and applied
+migrations, then add verified ledger rows with the exact shipped checksums. Failed
+or abandoned `APPLYING` rows require manual schema verification and reconciliation;
+never delete a production volume merely to clear a migration failure.
+
+Required migrations follow `docker/migrations.manifest`. Set
+`RADIUSDESK_OPTIONAL_FEATURES` to a comma-separated allowlist for optional features;
+set `RADIUSDESK_ENABLE_SHARDING=true` only for an intentional ordered sharding
+upgrade. Changing MariaDB environment variables does not rotate credentials in an
+existing volume. PHP/FreeRADIUS still contain legacy database credential assumptions
+outside this migration-recovery change; align deployed credentials with the current
+image and complete a separate credential-refactoring/rotation review before production.
 
