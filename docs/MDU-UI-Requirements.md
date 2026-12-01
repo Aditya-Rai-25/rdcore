@@ -14,7 +14,7 @@ This document specifies required behavior, not verified existing functionality. 
 
 ### Subscriber registration and login
 
-- **MDU-UI-01:** Provide property landing page within Subscriber Portal; read onboardingId from configured redirect and resolve through OWSUB. Display property name, Login/Register; invalid/disabled context rejects registration but allows ordinary login separately.
+- **MDU-UI-01:** Provide the property landing page within the existing Subscriber Portal, not a separate captive application. Read onboardingId from the configured captive redirect and call public OWSUB `GET /api/v1/mdu/onboarding/{onboardingId}` before rendering property context. Display only allowlisted public landing information returned by OWSUB, such as propertyName and registrationAvailable. Enable registration only for a valid/enabled MDU context; invalid, disabled, missing or unavailable context disables registration without Residential fallback, while ordinary login remains independently available without onboardingId. Treat dependency failure as retryable, and never treat successful landing lookup as subscriber, registration or network authorization.
 - **MDU-UI-02:** Capture required registration inputs (apartment and authorized email); forward onboarding context without manual entry of onboardingId. Show verification/password setup and own registration progress; support safe continuation from captive browser to normal browser/mobile data.
 - **MDU-UI-03:** Reuse common Residential/MDU login, MFA, refresh, recovery and logout. Direct login from anywhere needs no property/apartment/tenant/onboarding ID. Never treat portal login as network authorization.
 - **MDU-UI-04:** Retrieve authenticated profile after login; select Residential or MDU only from confirmed type. Preserve existing Residential device workflows; unknown/missing/unavailable profile shows retry without new login, never fallback.
@@ -50,7 +50,8 @@ This document specifies required behavior, not verified existing functionality. 
 | Interface | Usage |
 | --- | --- |
 | Existing OWSUB OAuth2 APIs | Login, MFA, refresh, recovery and logout. |
-| OWSUB registration/profile APIs | Landing context, registration, progress, profile. |
+| Public OWSUB `GET /api/v1/mdu/onboarding/{onboardingId}` | Pre-auth property landing lookup; display only allowlisted public response, with retry on temporary failure. |
+| OWSUB registration/profile APIs | Registration submission independently revalidates context/eligibility; progress and profile use their applicable workflow/subscriber authorization. |
 | OWSUB `/api/v1/mdu/registrations/me`, `/occupancy/me`, `/subscription/me`, `/network/me` (MDU prefix) | Dashboard initialization and refresh. |
 | OWSUB `GET /api/v1/mdu/plans`, `POST /api/v1/mdu/purchases`, `GET /api/v1/mdu/purchases/{purchaseId}` | Catalogue, purchase and progress. |
 | Authorized operator backend | Onboarding profile, plan/policy creation, property assignments and activation operations; routes TBD. |
@@ -73,7 +74,7 @@ OWSUB subscriber API; OWSEC authentication via OWSUB; OWPROV and MDU operator en
 
 | ID | Scenario and expected result |
 | --- | --- |
-| AC-UI-01 | Existing Residential login and device views unchanged; MDU direct login no onboardingId (L01–L02). |
+| AC-UI-01 | Existing Residential login/device views and ordinary MDU login remain available without onboardingId; missing context never triggers Residential registration fallback (L01–L02). |
 | AC-UI-02 | Pending registration shows own progress before occupancy; no apartment/purchase/PPSK (D03). |
 | AC-UI-03 | Missing profile never falls back; MDU/Billing outage does not block login (D01–D02). |
 | AC-UI-04 | Eligible dashboard baseline five calls, parallel summaries; independent error rendering (D05, D09). |
@@ -83,7 +84,11 @@ OWSUB subscriber API; OWSEC authentication via OWSUB; OWPROV and MDU operator en
 | AC-UI-08 | Checkout uses authoritative terms; redirect does not signal success; duplicate submission safe (P04–P06). |
 | AC-UI-09 | Operator sees scoped plan/onboarding and activation status; retry resumes same workflow (P03, P14). |
 | AC-UI-10 | Logout/identity change/refresh failure clears protected cached data (D13). |
+| AC-UI-11 | Valid onboardingId produces a property landing page using only OWSUB-approved public fields without subscriber authentication; landing success does not authorize registration or network access. |
+| AC-UI-12 | Invalid or disabled context disables MDU registration; OWPROV/OWSUB dependency failure shows a retry option rather than success or fallback. |
+| AC-UI-13 | Disabling a profile after landing lookup causes registration submission to fail through independent server-side revalidation. |
+| AC-UI-14 | The UI never receives or displays occupancy records, approved emails, subscriber identities, VLANs, gateway serials, PPSKs or other protected infrastructure from public onboarding lookup. |
 
 ## 7. Contract finalization / open items
 
-Confirm unified UI repository and web/mobile/operator ownership; finalize routes, screen design, hosted checkout continuation, client refresh and exact status labels. Detailed renewal, refunds, move-out, PPSK rotation and device management remain separate workflows.
+Confirm unified UI repository and web/mobile/operator ownership; finalize public landing response fields, retry/error presentation, routes, screen design, hosted checkout continuation, client refresh and exact status labels. OWSUB owns public lookup rate limiting/abuse protection and server-side allowlisting; the UI must not infer protected context. Detailed renewal, refunds, move-out, PPSK rotation and device management remain separate workflows.
