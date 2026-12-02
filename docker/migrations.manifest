@@ -31,7 +31,7 @@ required|core|1|required/8.086_add_session_limit_field.sql
 required|core|1|required/8.087_add_admin_permissions.sql
 required|core|1|required/8.088_add_ppsk_vlan_user_reg.sql
 required|core|1|required/8.089_add_sqm_profiles.sql
-required|core|1|required/8.090_add_radacct_triggers.sql
+required|core|0|required/8.090_add_radacct_triggers.sql|radacct_triggers
 required|core|1|required/8.091_add_mac_addresses.sql
 required|core|1|required/8.092_add_station_hourlies.sql
 required|core|1|required/8.093_add_multiwan_profiles.sql

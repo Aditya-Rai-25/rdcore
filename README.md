@@ -50,8 +50,14 @@ docker logs -f radiusdesk-mariadb
 Only do this if you intentionally want a fresh DB.
 
 1. Stop containers: `cd docker && docker compose down`
-2. Delete the DB volume folder configured in `docker/.env` (`RADIUSDESK_VOLUME`)
+2. Remove the Compose-managed `rd_data` named volume with
+   `docker compose down --volumes`. Confirm the resolved name first with
+   `docker volume ls` (normally `<compose-project>_rd_data`).
 3. Run `cd docker && sudo ./local_build.sh` again
+
+**Warning:** removing `rd_data` permanently destroys all RadiusDesk database
+records, credentials, configuration and migration history. `RADIUSDESK_VOLUME`
+contains bootstrap/configuration files; deleting it does not reset MariaDB data.
 
 Database preparation state is stored in `rd.schema_migrations`, not in the
 container filesystem. The one-shot `rdprepare` service holds a MariaDB advisory
