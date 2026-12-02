@@ -292,6 +292,17 @@ verify_migration() {
               WHERE table_schema='$(sql_escape "$DB_NAME")' AND table_name='user_stats'
                 AND index_name IN ('idx_radacct_id','idx_radacct_timestamp')") == 2 ]]
             ;;
+        indexes_and_netstats)
+            [[ $(db_query "SELECT COUNT(*) FROM information_schema.columns
+              WHERE table_schema='$(sql_escape "$DB_NAME")' AND column_name='last_contact'
+                AND table_name IN ('permanent_users','vouchers','devices')") == 3 ]] &&
+            [[ $(db_query "SELECT COUNT(*) FROM information_schema.columns
+              WHERE table_schema='$(sql_escape "$DB_NAME")' AND column_name='collect_network_stats'
+                AND table_name IN ('ap_profile_exits','mesh_exits')") == 2 ]] &&
+            [[ $(db_query "SELECT COUNT(DISTINCT CONCAT(table_name,':',index_name))
+              FROM information_schema.statistics WHERE table_schema='$(sql_escape "$DB_NAME")'
+                AND (table_name,index_name) IN (('permanent_users','idx_username'),('vouchers','idx_name'),('devices','idx_name'))") == 3 ]]
+            ;;
         admin_state)
             [[ $(db_query "SELECT COUNT(*) FROM information_schema.columns
               WHERE table_schema='$(sql_escape "$DB_NAME")' AND column_name='admin_state'
@@ -357,10 +368,50 @@ apply_pending_migrations() {
         checksum=$(sha256sum "$file" | awk '{print $1}')
         recorded=$(db_query "SELECT status FROM schema_migrations
           WHERE migration_name='$(sql_escape "$name")'")
-        [[ "$recorded" == APPLIED ]] && continue
-        [[ -z "$recorded" ]] || { echo "Unsafe migration state for $name: $recorded" >&2; return 1; }
+        if [[ "$recorded" == APPLIED ]]; then
+            if verify_migration "$verifier"; then
+                continue
+            fi
+            if [[ "$verifier" != indexes_and_netstats ]]; then
+                echo "Applied migration $name no longer satisfies its verifier" >&2
+                return 1
+            fi
+            # Reconcile only after successful database reads confirm
+            # the known missing effects of the former base classification.
+            local last_contact_count netstats_count index_count
+
+            last_contact_count=$(db_query "SELECT COUNT(*) FROM information_schema.columns
+              WHERE table_schema='$(sql_escape "$DB_NAME")'
+                AND column_name='last_contact'
+                AND table_name IN ('permanent_users','vouchers','devices')") || return 1
+
+            netstats_count=$(db_query "SELECT COUNT(*) FROM information_schema.columns
+              WHERE table_schema='$(sql_escape "$DB_NAME")'
+                AND column_name='collect_network_stats'
+                AND table_name IN ('ap_profile_exits','mesh_exits')") || return 1
+
+            index_count=$(db_query "SELECT COUNT(DISTINCT CONCAT(table_name,':',index_name))
+              FROM information_schema.statistics
+              WHERE table_schema='$(sql_escape "$DB_NAME")'
+                AND (table_name,index_name) IN
+                (('permanent_users','idx_username'),('vouchers','idx_name'),('devices','idx_name'))") || return 1
+
+            if [[ ! "$last_contact_count" =~ ^[0-2]$ ||
+                  "$netstats_count" != 2 ||
+                  "$index_count" != 3 ]]; then
+                echo "Unexpected schema state for $name; manual reconciliation required" >&2
+                return 1
+            fi
+
+            echo "Reconciling previously misclassified base migration $name after confirmed missing last_contact columns"
+            lock_execute "UPDATE schema_migrations SET status='APPLYING',applied_at=NULL,
+              error_message='reconciling verified missing effects from former base classification'
+              WHERE migration_name='$(sql_escape "$name")' AND status='APPLIED'"
+            recorded=APPLYING
+        fi
+        [[ -z "$recorded" || "$recorded" == APPLYING ]] || { echo "Unsafe migration state for $name: $recorded" >&2; return 1; }
         echo "Applying migration $name"
-        history_insert_applying "$name" "$checksum"
+        [[ "$recorded" == APPLYING ]] || history_insert_applying "$name" "$checksum"
         if ! lock_execute_file "$file"; then
             echo "Migration $name remains APPLYING because SQL outcome or lock ownership is uncertain" >&2
             return 1

@@ -44,7 +44,7 @@ required|core|1|required/8.099_add_realtime_info.sql
 required|core|1|required/8.100_add_wifi_station_columns.sql
 required|core|1|required/8.101_extra_passpoint_tweaks.sql
 required|core|1|required/8.102_add_mac_usages.sql
-required|core|1|required/8.103_add_indexes_and_netstats_option.sql
+required|core|0|required/8.103_add_indexes_and_netstats_option.sql|indexes_and_netstats
 required|core|1|required/8.104_add_nlbw_stats.sql
 required|core|0|required/8.105_add_suspend_option.sql|admin_state
 required|core|0|required/8.106_add_wireguard.sql|wireguard

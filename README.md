@@ -33,25 +33,25 @@ You do **not** need to re-run `local_build.sh` for normal changes.
 Rebuild and recreate only the `radiusdesk` container:
 ```bash
 cd docker
-docker compose build radiusdesk
-docker compose up -d --force-recreate radiusdesk
+./compose.sh build radiusdesk
+./compose.sh up -d --force-recreate radiusdesk
 ```
 
 ## Useful Commands
 ```bash
 cd docker
-docker compose ps
-docker logs -f radiusdesk
-docker logs -f radiusdesk-mariadb
+./compose.sh ps
+./compose.sh logs -f radiusdesk
+./compose.sh logs -f rdmariadb
 ```
 
 ## Resetting The Database (Optional)
 
 Only do this if you intentionally want a fresh DB.
 
-1. Stop containers: `cd docker && docker compose down`
+1. Stop containers: `cd docker && ./compose.sh down`
 2. Remove the Compose-managed `rd_data` named volume with
-   `docker compose down --volumes`. Confirm the resolved name first with
+   `./compose.sh down --volumes`. Confirm the resolved name first with
    `docker volume ls` (normally `<compose-project>_rd_data`).
 3. Run `cd docker && sudo ./local_build.sh` again
 
@@ -78,4 +78,11 @@ upgrade. Changing MariaDB environment variables does not rotate credentials in a
 existing volume. PHP/FreeRADIUS still contain legacy database credential assumptions
 outside this migration-recovery change; align deployed credentials with the current
 image and complete a separate credential-refactoring/rotation review before production.
+
+Use `docker/compose.sh` for supported Compose operations (`up`, `restart`,
+`build`, `logs`, `ps`, `down` and recreation). It derives the fingerprint from
+the staged migration inputs for every command, so routine operations remain
+usable while a changed migration set forces a new `rdprepare` configuration.
+Run `local_build.sh` whenever repository migration inputs change so the staged
+read-only inputs and fingerprint are updated before application startup.
 

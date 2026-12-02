@@ -62,6 +62,53 @@ jobs:
           second_count="$(docker exec radiusdesk-mariadb mariadb -uroot -p"${RADIUSDESK_DB_ROOT_PASSWORD}" -N rd -e "SELECT COUNT(*) FROM schema_migrations WHERE status='APPLIED'")"
           test "${first_count}" -gt 1
           test "${first_count}" = "${second_count}"
+          docker exec radiusdesk-mariadb mariadb -uroot -p"${RADIUSDESK_DB_ROOT_PASSWORD}" -N rd -e \
+            "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema='rd' AND trigger_name IN ('manage_user_stats_after_insert','manage_user_stats_after_update');
+             SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='rd' AND column_name='last_contact' AND table_name IN ('permanent_users','vouchers','devices');
+             SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='rd' AND column_name='collect_network_stats' AND table_name IN ('ap_profile_exits','mesh_exits');" \
+            | diff -u <(printf '2\n3\n2\n') -
+
+      - name: Base-included migration effects match rd.sql
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec radiusdesk-mariadb mariadb -uroot -p"${RADIUSDESK_DB_ROOT_PASSWORD}" -e \
+            "CREATE DATABASE baseline_audit_ci"
+          docker exec -i radiusdesk-mariadb mariadb -uroot -p"${RADIUSDESK_DB_ROOT_PASSWORD}" baseline_audit_ci \
+            < cake4/rd_cake/setup/db/rd.sql
+          docker exec radiusdesk-mariadb mariadb-dump -uroot -p"${RADIUSDESK_DB_ROOT_PASSWORD}" \
+            --skip-comments --compact --no-data baseline_audit_ci > /tmp/baseline-before.schema
+          docker exec radiusdesk-mariadb mariadb-dump -uroot -p"${RADIUSDESK_DB_ROOT_PASSWORD}" \
+            --skip-comments --compact --no-create-info baseline_audit_ci > /tmp/baseline-before.data
+          while IFS='|' read -r scope feature included path verifier; do
+            [[ -z "${scope}" || "${scope}" == \#* || "${included}" != 1 ]] && continue
+            docker exec -i radiusdesk-mariadb mariadb -uroot -p"${RADIUSDESK_DB_ROOT_PASSWORD}" baseline_audit_ci \
+              < "cake4/rd_cake/setup/db/$(basename "${path}")"
+          done < docker/migrations.manifest
+          docker exec radiusdesk-mariadb mariadb-dump -uroot -p"${RADIUSDESK_DB_ROOT_PASSWORD}" \
+            --skip-comments --compact --no-data baseline_audit_ci > /tmp/baseline-after.schema
+          docker exec radiusdesk-mariadb mariadb-dump -uroot -p"${RADIUSDESK_DB_ROOT_PASSWORD}" \
+            --skip-comments --compact --no-create-info baseline_audit_ci > /tmp/baseline-after.data
+          cmp /tmp/baseline-before.schema /tmp/baseline-after.schema
+          cmp /tmp/baseline-before.data /tmp/baseline-after.data
+
+      - name: Reconcile previously misclassified 8.103 history
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec radiusdesk-mariadb mariadb -uroot -p"${RADIUSDESK_DB_ROOT_PASSWORD}" rd -e \
+            "ALTER TABLE permanent_users DROP COLUMN last_contact;
+             ALTER TABLE vouchers DROP COLUMN last_contact;
+             ALTER TABLE devices DROP COLUMN last_contact;
+             CREATE TABLE ci_8103_preserve(id INT PRIMARY KEY); INSERT INTO ci_8103_preserve VALUES(1);"
+          before_count="$(docker exec radiusdesk-mariadb mariadb -uroot -p"${RADIUSDESK_DB_ROOT_PASSWORD}" -N rd -e "SELECT COUNT(*) FROM schema_migrations")"
+          cd docker
+          docker compose run --rm rdprepare
+          after_count="$(docker exec radiusdesk-mariadb mariadb -uroot -p"${RADIUSDESK_DB_ROOT_PASSWORD}" -N rd -e "SELECT COUNT(*) FROM schema_migrations")"
+          test "${before_count}" = "${after_count}"
+          docker exec radiusdesk-mariadb mariadb -uroot -p"${RADIUSDESK_DB_ROOT_PASSWORD}" -N rd -e \
+            "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='rd' AND column_name='last_contact' AND table_name IN ('permanent_users','vouchers','devices');
+             SELECT COUNT(*) FROM ci_8103_preserve;" | diff -u <(printf '3\n1\n') -
 
       - name: Application shutdown failure blocks migration
         shell: bash

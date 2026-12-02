@@ -35,20 +35,14 @@ install -m 0640 migrations.manifest "$RADIUSDESK_VOLUME/db_startup/migrations/ma
 install -m 0750 startup.sh "$RADIUSDESK_VOLUME/db_startup/startup.sh"
 install -m 0640 my_custom.cnf "$RADIUSDESK_VOLUME/db_conf/my_custom.cnf"
 
-RADIUSDESK_MIGRATION_INPUT_SHA256=$(
-    cd "$RADIUSDESK_VOLUME/db_startup/migrations"
-    find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}'
-)
-export RADIUSDESK_MIGRATION_INPUT_SHA256
-
-docker compose build radiusdesk
-docker compose up -d --wait rdmariadb
-docker compose stop radiusdesk
-if docker compose ps --status running --services | grep -qx radiusdesk; then
+./compose.sh build radiusdesk
+./compose.sh up -d --wait rdmariadb
+./compose.sh stop radiusdesk
+if ./compose.sh ps --status running --services | grep -qx radiusdesk; then
     echo "RadiusDesk application writers are still running; refusing schema migration" >&2
     exit 1
 fi
-docker compose rm -sf rdprepare
-docker compose up --no-deps --force-recreate --exit-code-from rdprepare rdprepare
-docker compose up -d --wait radiusdesk
+./compose.sh rm -sf rdprepare
+./compose.sh up --no-deps --force-recreate --exit-code-from rdprepare rdprepare
+./compose.sh up -d --wait radiusdesk
 echo "RadiusDesk deployment completed"
