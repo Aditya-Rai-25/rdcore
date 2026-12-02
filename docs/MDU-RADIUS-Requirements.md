@@ -28,7 +28,7 @@ This document specifies required behavior, not verified existing functionality. 
 ### Reliability and security
 
 - **MDU-RAD-08:** Require scoped service authentication and secure transport for management API. Protect credentials in persistence and restrict retrieval to authorized operations.
-- **MDU-RAD-09:** Preserve idempotency/operation records, original authorization binding and authoritative outcome, occupancyId/accessGeneration and terminal authorization-state fences independent of credential rows, active/inactive credential state, and asynchronous revocation execution/confirmation records across restart. Enforce fencing and deadline at each applicable mutation, reject conflicting/stale requests, and report temporary/permanent failures and uncertain enforcement to MDU. Recover unresolved Wi-Fi revocation work using original correlation; retry only unresolved targets and fence late results. Do not rely solely on upstream pre-checks and avoid direct dependency on Billing or Lago. Retain operation evidence and fences for the required recovery and stale-request lifetime; finalize retention without permitting revoked occupancy resurrection.
+- **MDU-RAD-09:** Preserve idempotency/operation records, original authorization binding and authoritative outcome, occupancyId/accessGeneration and terminal authorization-state fences independent of credential rows, active/inactive credential state, and asynchronous revocation execution/confirmation records across restart. Enforce fencing and deadline at each applicable mutation, reject conflicting/stale requests, and report temporary/permanent failures and uncertain enforcement to MDU. Recover unresolved Wi-Fi revocation work using original correlation; persist phase independently of executionStatus, resume the unresolved phase on restart or authorized manual retry, retry only unresolved targets and fence late results using durable worker claims. Do not rely solely on upstream pre-checks and avoid direct dependency on Billing or Lago. Retain operation evidence and fences for the required recovery and stale-request lifetime; finalize retention without permitting revoked occupancy resurrection.
 
 ## 3. Interfaces and communication
 
@@ -87,6 +87,46 @@ These names are logical result categories, not finalized wire enums. Authenticat
 
 Internet readiness and deadline enforcement are outside RADIUSDesk; historical successful creation cannot restore expired internet. No direct Billing dependency. The PPSK generation owner, secret representation and secure retrieval contract must be finalized; no specific generation algorithm is mandated.
 
+### Durable asynchronous execution model (Finding 24)
+
+Maintain the business phase and execution status as independent durable fields for asynchronous Wi-Fi revocation. Phase identifies the unresolved business step; executionStatus identifies whether that step is eligible, running, waiting, retryable, failed or complete. Initial PPSK creation remains the atomic operation defined above and does not require this asynchronous FSM.
+
+The revocation phase sequence is PENDING → REVOKING_CREDENTIAL → REVOKING_SESSIONS → COMPLETED. Phase advancement requires durable confirmation of the preceding step; retry, waiting, failure and worker recovery do not reset phase or discard confirmed enforcement. COMPLETED requires all applicable enforcement/secure-isolation evidence, not merely credential disablement or a Disconnect-ACK. Detailed revocation phase guards and target enforcement are governed by MDU-RAD-06.
+
+| Execution status | Meaning |
+| --- | --- |
+| PENDING | Accepted or eligible for execution; no current valid worker claim required. |
+| RUNNING | A worker holds a valid claim for the current unresolved phase. |
+| WAITING | Awaiting external evidence or affected AP availability; unresolved enforcement remains pending. |
+| RETRY_PENDING | Temporary failure; retry scheduled according to persisted nextRetryAt and retry policy. |
+| FAILED | Permanent failure or exhausted automatic retries; enforcement remains unconfirmed and authorized intervention is required. |
+| SUCCEEDED | Required enforcement confirmed and completion recorded durably; paired with phase COMPLETED. |
+
+| From | Event / guard | To | Required effect |
+| --- | --- | --- | --- |
+| PENDING | Worker acquires valid exclusive claim | RUNNING | Resume the persisted phase and unresolved targets. |
+| RUNNING | Current phase confirmed, more work remains | RUNNING | Atomically persist confirmation and advance phase; retain valid claim or hand off durably to PENDING. |
+| RUNNING | External confirmation or AP availability needed | WAITING | Persist outstanding targets, evidence and wake-up/reconciliation criteria; release claim. |
+| RUNNING | Retryable error | RETRY_PENDING | Persist error, retryCount and nextRetryAt; release claim without resetting phase. |
+| RUNNING | Permanent failure or automatic retry limit exhausted | FAILED | Persist failure and outstanding work; release claim without restoring the revoked credential. |
+| WAITING | Relevant evidence/availability changes or reconciliation is due | PENDING | Reconcile unresolved work and re-evaluate current evidence. |
+| RETRY_PENDING | Retry due | PENDING | Resume unresolved phase. |
+| RUNNING | Claim expires or worker is abandoned | PENDING | Recover with a new fenced claim; reconcile uncertain effects before repeating any external mutation. |
+| FAILED | Authenticated, authorized manual retry after applicable validation | PENDING | Preserve original operation identity, scope, phase, confirmations and error history; schedule only unresolved work. |
+| RUNNING | Complete enforcement confirmed for current scope | SUCCEEDED | Atomically persist phase COMPLETED, aggregate confirmation and executionStatus SUCCEEDED. |
+
+Use durable exclusive worker ownership (e.g. workerId, leaseExpiresAt and monotonically increasing claimGeneration, or an equivalent mechanism). Claim acquisition, renewal, progress and completion must reject expired or superseded ownership; an expired claim cannot be revived by its former worker. Fence late results and validate occupancy/credential/session identity and current scope before dispatch and before recording effects. Worker fencing alone cannot retract already dispatched external requests: reconcile uncertain outcomes, use stable target correlation and safe idempotent or read-before-retry enforcement, and prevent stale requests from disconnecting replacement credentials or unrelated clients. When previous evidence is no longer valid, mark the affected work unresolved and reconcile it; do not replay valid confirmations unnecessarily. A manual retry or execution failure must never clear a revocation fence, re-enable a credential or allocate a new occupancy generation.
+
+Expose the stable operation reference and aggregate status separately from durable credential/fence confirmation. MDU does not maintain a duplicate internal FSM.
+
+| Aggregate revocation status | Meaning |
+| --- | --- |
+| PENDING | Accepted or in progress (including waiting/retry); required enforcement not yet fully confirmed. |
+| FAILED | Intervention required; enforcement not confirmed. |
+| COMPLETED | Required enforcement or independently verified secure isolation confirmed for the applicable scope. |
+
+Detailed phase, execution status, errors and target confirmations may be returned as authorized diagnostics. Aggregate COMPLETED corresponds to durable COMPLETED/SUCCEEDED, not merely successful API acceptance; historical completion is not a guarantee that changed topology or invalidated isolation evidence remains current. Reconcile newly discovered or invalidated enforcement coverage under MDU-RAD-06 and report current confirmation separately from historical operation outcome. Exact storage layout and wire names remain subject to contract finalization.
+
 ## 4. Data ownership and persistence
 
 RADIUSDesk owns the following logical durable records (physical schema TBD):
@@ -96,7 +136,7 @@ RADIUSDesk owns the following logical durable records (physical schema TBD):
 | Occupancy authorization fence | occupancyId, MDU-issued accessGeneration, authorization state, terminal revocation evidence independent of credential existence. |
 | Credential | Safe credential reference, protected secret, occupancy/VLAN binding and active/inactive authentication state; original authorized creation operation reference. |
 | Credential operation | Stable operationId/idempotency key, immutable request/authorization binding (occupancy fence, VLAN, original effective Billing resourceVersion/deadline, applied gateway policy correlation), authoritative mutation/commit time and authorization evidence, original outcome, safe credential reference, errors; success atomic with credential mutation. Current credential status read separately; no plaintext in operation evidence. |
-| Wi-Fi revocation operation | Stable operation/reference and revocation fence or corrective credential/intent scope, phase/execution status, per-client session and serving AP identifiers, target endpoint/enforcement evidence, applicable cache/isolation confirmation, retryCount/nextRetryAt/lastError, claim/fencing data, aggregate status and diagnostics. Persist unresolved work across restart. |
+| Wi-Fi revocation operation | Stable operation/reference and revocation fence or corrective credential/intent scope, independent phase and executionStatus, immutable idempotency binding, per-client session and serving AP identifiers, target endpoint/enforcement evidence, applicable cache/isolation confirmation, retryCount/nextRetryAt/lastError, error history, workerId/leaseExpiresAt/claimGeneration or equivalent durable claim/fencing data, createdAt/updatedAt, aggregate status and diagnostics. Persist unresolved work across restart. |
 
 MDU owns occupancyId/accessGeneration, activation reconciliation and safe credential/operation references; Billing owns authoritative commercial entitlement/resourceVersion. Retain only the authorization binding needed for historical proof, not a duplicate commercial lifecycle. OWPROV owns infrastructure and gateway policy; RADIUSDesk owns Wi-Fi revocation execution.
 
@@ -118,12 +158,14 @@ MDU drives authorization/lifecycle and creation reconciliation; RADIUSDesk owns 
 | AC-RAD-08 | Revocation before creation persists terminal fence even with no credential; absence alone cannot complete cleanup. Delayed create/ensure-active or replacement is rejected at mutation after fencing, including after restart or with higher generation for revoked occupancy. Reconcile uncertain effects and confirm authoritative absence/enforcement; old operations cannot modify replacement credentials. |
 | AC-RAD-09 | Successful gateway application followed by credential mutation failure is independently observable; unknown outcome is not reported as confirmed active, and retries reconcile the original operation; a new operation is prohibited while the original can still commit. |
 | AC-RAD-10 | RADIUSDesk revokes PPSK, identifies currently connected clients and APs from session/accounting records, sends targeted disconnects and confirms enforcement. Returning clients cannot reconnect using revoked PPSK. No mandatory historical AP cleanup/topology lookup when validated behavior rules out bypass; otherwise additional discovery/cache enforcement is required. Disconnect-ACK alone is insufficient. |
-| AC-RAD-11 | Offline affected APs or changes invalidating enforcement evidence remain pending until actual enforcement or verified secure isolation with required fencing. Retry only unresolved targets after restart/reconnect; stale work cannot affect replacement credentials or unrelated residents. |
+| AC-RAD-11 | Offline affected APs or changes invalidating enforcement evidence remain pending until actual enforcement or verified secure isolation with required fencing. Retry only unresolved targets after restart/reconnect; persist phase separately from execution status, retain valid confirmations, and recover abandoned worker claims without replaying uncertain mutations blindly; stale work cannot affect replacement credentials or unrelated residents. |
 | AC-RAD-12 | Read-only authenticated operation lookup and completed POST replay return original outcome/evidence and separate current status without mutation, including after expiry/revocation. No plaintext secret in status; ambiguous/missing evidence is not success or definitive absence. |
 | AC-RAD-13 | Delayed initial create at/after original accessValidUntil or with invalid time, revoked fence or known superseding authorization is rejected at mutation; no deadline extension. Reliable deadline/fence checks and atomic operation evidence survive restart. |
 | AC-RAD-14 | Authorized pre-expiry credential creation followed by lost response/restart and expiry before MDU completion returns durable original success evidence and retains same otherwise authorized LAN/PPSK; no duplicate key or new mutation during recovery. |
 | AC-RAD-15 | Uncertain, inconsistent or unauthorized creation does not allow another key or unauthorized disclosure; corrective revocation/disablement and affected session enforcement are confirmed before a new authorized operation. Correction of an invalid intent alone does not terminally revoke otherwise eligible occupancy; actual occupancy revocation is terminal. |
 | AC-RAD-16 | RADIUSDesk is sole asynchronous Wi-Fi revocation owner, with authenticated REST initiation/status and durable per-client/per-AP retries/confirmation; MDU tracks aggregate operation, no mandatory Kafka or OWPROV topology dependency. Incomplete accounting coverage or cache/roaming bypass blocks success until addressed. |
+
+| AC-RAD-17 | Inject temporary failure, offline AP, worker crash/claim expiry and exhausted retries during revocation. Phase and confirmations survive restart; waiting/retry states resume only unresolved work, expired claims and late results are rejected, and authorized manual retry preserves original operation scope without reviving credentials. COMPLETED/SUCCEEDED is persisted only with required enforcement evidence; MDU receives aggregate status and separate fence confirmation. |
 
 ## 7. Contract finalization / open items
 
