@@ -48,6 +48,34 @@ This document specifies required behavior, not verified existing functionality. 
 
 Logical outcome distinctions: authoritative absence, pending/unknown, succeeded and definitive failure. Exact routes, schemas, error codes and secure retrieval/generation details are proposed or TBD. Revocation initiation/status must similarly use stable operation references, independent asynchronous execution and authoritative aggregate confirmation; exact routes TBD.
 
+### Initial provisioning state transitions (Finding 23)
+
+The logical initial credential lifecycle is occupancy-scoped. It describes authorization, not a mandatory new database enum or asynchronous provisioning workflow. Reuse existing active/inactive credential storage with the independent durable occupancy fence. MDU owns gateway-first activation orchestration; RADIUSDesk owns the local atomic credential mutation and operation result.
+
+| Current state | Input / guard | Next state | Required effect |
+| --- | --- | --- | --- |
+| ABSENT | Registration, payment pending, gateway submission/failure or unconfirmed gateway application | ABSENT | No private PPSK creation. MDU does not invoke ensure-active. |
+| ABSENT | Authenticated ensure-active with confirmed applied gateway policy, current MDU authorization, verified isolation, valid original deadline and current occupancy fence | ACTIVE | Atomically establish one usable credential, existing VLAN binding and successful immutable operation evidence. |
+| ABSENT | Rejected authorization, expired deadline or definitive failure without effects | ABSENT | No usable credential or private VLAN authorization. |
+| ACTIVE | Matching completed operation replay | ACTIVE (if still authorized) | Return original outcome and separate current status; no new credential or enablement. |
+| ACTIVE | Distinct initial request for the same occupancy | ACTIVE | Serialize with original creation; do not rotate, change VLAN or create another key. Return an existing-credential outcome only if intent is compatible and original authorized binding can be established; otherwise reject conflict. |
+| ABSENT or ACTIVE | Terminal occupancy revocation | REVOKED | Persist terminal fence and disable any credential atomically; session enforcement is tracked separately by the revocation workflow. |
+| REVOKED | Delayed/new ensure-active, including higher generation | REVOKED | Reject mutation; matching historical replay is read-only and reports current revocation separately. |
+
+An unknown operation result is not a credential lifecycle state. If the response is lost or a process restarts before outcome is known, MDU queries or replays the same operationId and immutable intent. A crash before transaction commit cannot leave a usable credential without its success evidence; a crash after commit returns the same durable result. Never create a second key to recover an uncertain outcome. Corrective disablement of unauthorized effects while occupancy remains eligible is distinct from terminal revocation (MDU-RAD-06/07).
+
+#### Operation result and retry contract
+
+| Logical result | Required MDU/RADIUSDesk behavior |
+| --- | --- |
+| SUCCEEDED | Return stable credential reference and original authorization/commit evidence, with current credential/fence status separately. Historical success is not a new authorization grant. |
+| PENDING / UNKNOWN | Retain original correlation; read-only lookup or identical retry may reconcile it. Do not declare activation complete or start a competing creation. |
+| DEFINITIVE_FAILURE | Return definitive failure evidence only when unresolved effects cannot later become usable; retry under the same intent only when explicitly safe, or use a fresh authorized intent after definitive resolution and any required correction. |
+| AUTHORITATIVE_ABSENCE | Confirm absence and that original work cannot subsequently commit before allowing a new operation. A missing status record alone is insufficient. |
+| CONFLICT / REJECTED | Reject changed intent under the same operationId, stale or terminally revoked mutation, or incompatible distinct initial request. Do not overwrite original outcome. |
+
+These names are logical result categories, not finalized wire enums. Authenticate and scope every request, including replay, before returning evidence. Check completed matching replay before applying mutation-only deadline/fence guards, but never return a historical result as current permission or disclose plaintext through status. Gateway submission/acknowledgment alone is not actual application confirmation. Before initial provisioning, MDU must verify current authorization, isolation of all alternative private network access paths (including default/shared fallback and prior occupancy), and required prior-occupancy gateway and Wi-Fi cleanup. No separate prepare-disabled or enable operation is required.
+
 ### Partial initial activation expiry
 
 | Evidence | Required behavior |
@@ -80,15 +108,15 @@ MDU drives authorization/lifecycle and creation reconciliation; RADIUSDesk owns 
 
 | ID | Scenario and expected result |
 | --- | --- |
-| AC-RAD-01 | Initial activation creates one active occupancy PPSK/VLAN mapping only after confirmed gateway application and valid MDU authorization/isolation; no mandatory inactive preparation or separate enablement (P08). |
-| AC-RAD-02 | Concurrent/duplicate requests, lost response and restart recover the same original operation/credential, with atomic credential and outcome persistence and no duplicate usable key; conflicting operationId reuse is rejected (P10, P14). |
-| AC-RAD-03 | Failed/unconfirmed gateway application causes no new PPSK; RADIUS failure or uncertain result leaves MDU activation incomplete pending reconciliation (P09). |
+| AC-RAD-01 | Initial activation creates one active occupancy PPSK/VLAN mapping only after confirmed gateway application and valid MDU authorization/isolation; no mandatory inactive preparation or separate enablement; verified alternative-path isolation and required previous-occupancy cleanup precede the call (P08). |
+| AC-RAD-02 | Concurrent/duplicate requests, lost response and restart recover the same original operation/credential, with atomic credential and outcome persistence and no duplicate usable key; conflicting operationId reuse is rejected; distinct concurrent initial requests cannot rotate or duplicate the credential; crashes before and after commit demonstrate atomic outcome recovery (P10, P14). |
+| AC-RAD-03 | Failed/unconfirmed gateway application or failed authorization/isolation revalidation causes no ensure-active call or new PPSK; RADIUS failure or uncertain result leaves MDU activation incomplete pending reconciliation (P09). |
 | AC-RAD-04 | Renewal, plan change, suspension, expiry and reactivation retain the same authorized PPSK/private LAN; gateway controls internet and ordinary commercial changes cause no credential mutation (P12). |
 | AC-RAD-05 | Move-out revokes old credential; delayed old-occupancy operation cannot alter replacement (P13). Existing client sessions are disconnected or isolated, and devices cannot reconnect using revoked credentials. |
 | AC-RAD-06 | Unauthorized management request denied; plaintext credentials absent from logs/events. |
 | AC-RAD-07 | Default/shared PPSK fallback cannot grant revoked, disabled or otherwise unauthorized clients access to a private apartment VLAN. |
 | AC-RAD-08 | Revocation before creation persists terminal fence even with no credential; absence alone cannot complete cleanup. Delayed create/ensure-active or replacement is rejected at mutation after fencing, including after restart or with higher generation for revoked occupancy. Reconcile uncertain effects and confirm authoritative absence/enforcement; old operations cannot modify replacement credentials. |
-| AC-RAD-09 | Successful gateway application followed by credential mutation failure is independently observable; unknown outcome is not reported as confirmed active, and retries reconcile the original operation. |
+| AC-RAD-09 | Successful gateway application followed by credential mutation failure is independently observable; unknown outcome is not reported as confirmed active, and retries reconcile the original operation; a new operation is prohibited while the original can still commit. |
 | AC-RAD-10 | RADIUSDesk revokes PPSK, identifies currently connected clients and APs from session/accounting records, sends targeted disconnects and confirms enforcement. Returning clients cannot reconnect using revoked PPSK. No mandatory historical AP cleanup/topology lookup when validated behavior rules out bypass; otherwise additional discovery/cache enforcement is required. Disconnect-ACK alone is insufficient. |
 | AC-RAD-11 | Offline affected APs or changes invalidating enforcement evidence remain pending until actual enforcement or verified secure isolation with required fencing. Retry only unresolved targets after restart/reconnect; stale work cannot affect replacement credentials or unrelated residents. |
 | AC-RAD-12 | Read-only authenticated operation lookup and completed POST replay return original outcome/evidence and separate current status without mutation, including after expiry/revocation. No plaintext secret in status; ambiguous/missing evidence is not success or definitive absence. |
